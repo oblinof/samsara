@@ -29,7 +29,7 @@ const GEMATRIA_DICT: Record<string, { name: string, desc: string, apply: (p: any
   'z': { name: 'Filter', desc: 'Filtro resonante', apply: (p, w) => { if (w > 0.05) p.filter = { type: 'bandpass', freq: 1000 + Math.random() * 2000 * w } } },
 };
 
-const GematriaDisplay = ({ text }: { text: string }) => {
+const GematriaDisplay = React.memo(({ text }: { text: string }) => {
   const cleanText = text.toLowerCase().replace(/[^a-z]/g, '');
   if (cleanText.length === 0) return null;
 
@@ -60,7 +60,7 @@ const GematriaDisplay = ({ text }: { text: string }) => {
       })}
     </div>
   );
-};
+});
 
 // --- Motor de Audio Granular Avanzado ---
 class GranularSamsaraEngine {
@@ -189,8 +189,12 @@ class GranularSamsaraEngine {
     });
   }
 
+  distortionCurves: { [key: number]: Float32Array } = {};
+
   makeDistortionCurve(amount: number) {
-    const k = typeof amount === 'number' ? amount : 50;
+    const roundedAmount = Math.round(amount);
+    if (this.distortionCurves[roundedAmount]) return this.distortionCurves[roundedAmount];
+    const k = typeof roundedAmount === 'number' ? roundedAmount : 50;
     const n_samples = 44100;
     const curve = new Float32Array(n_samples);
     const deg = Math.PI / 180;
@@ -198,6 +202,7 @@ class GranularSamsaraEngine {
       const x = i * 2 / n_samples - 1;
       curve[i] = (3 + k) * x * 20 * deg / (Math.PI + k * Math.abs(x));
     }
+    this.distortionCurves[roundedAmount] = curve;
     return curve;
   }
 
@@ -236,6 +241,7 @@ class GranularSamsaraEngine {
 
   updateChannel(id, text) {
     this.channels[id].text = text;
+    this.channels[id].cleanText = text.toLowerCase().replace(/[^a-z]/g, '');
     this.channels[id].pool = text.replace(/\s+/g, '').split('');
     this.permutePatterns();
   }
@@ -369,7 +375,7 @@ class GranularSamsaraEngine {
 
     const g = GEMATRIA_DICT[char.toLowerCase()];
     if (g) {
-      const cleanText = ch.text.toLowerCase().replace(/[^a-z]/g, '');
+      const cleanText = ch.cleanText || '';
       let count = 0;
       for (const c of cleanText) {
         if (c === char.toLowerCase()) count++;
@@ -446,7 +452,7 @@ class GranularSamsaraEngine {
 
     const g = GEMATRIA_DICT[char.toLowerCase()];
     if (g) {
-      const cleanText = ch.text.toLowerCase().replace(/[^a-z]/g, '');
+      const cleanText = ch.cleanText || '';
       let count = 0;
       for (const c of cleanText) {
         if (c === char.toLowerCase()) count++;
@@ -691,7 +697,7 @@ const PAD_LABELS: any = {
   synth_bass: { bl: 'SUB', br: 'ACID', tl: 'PLUCK', tr: 'WOBBLE' }
 };
 
-const TactilePad = ({ id, onUpdate }) => {
+const TactilePad = React.memo(({ id, engineRef }: { id: string, engineRef: any }) => {
   const padRef = useRef(null);
   const [pos, setPos] = useState({ x: 0.5, y: 0.5 });
   const [isDragging, setIsDragging] = useState(false);
@@ -705,8 +711,8 @@ const TactilePad = ({ id, onUpdate }) => {
     x = Math.max(0, Math.min(1, x));
     y = Math.max(0, Math.min(1, y));
     setPos({ x, y });
-    onUpdate(id, x, y);
-  }, [id, onUpdate]);
+    if (engineRef.current) engineRef.current.setChaos(id, x, y);
+  }, [id, engineRef]);
 
   const onStart = (e) => { setIsDragging(true); const t = e.touches ? e.touches[0] : e; handleMove(t.clientX, t.clientY); };
   const onMove = (e) => { if (isDragging) { const t = e.touches ? e.touches[0] : e; handleMove(t.clientX, t.clientY); } };
@@ -732,15 +738,31 @@ const TactilePad = ({ id, onUpdate }) => {
            style={{ left: `${pos.x * 100}%`, bottom: `${pos.y * 100}%` }} />
     </div>
   );
-};
+});
 
-const SamsaraVisual = ({ activePattern, chaosX, chaosY, step, steps, direction }) => {
+const SamsaraVisual = React.memo(({ activePattern, id, steps, direction, engineRef }: any) => {
   const canvasRef = useRef(null);
   useEffect(() => {
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
     let frame;
+    let lastDrawnStep = -1;
+    let lastChaosX = -1;
+    let lastChaosY = -1;
+    
     const render = () => {
+      frame = requestAnimationFrame(render);
+      
+      const step = engineRef.current ? engineRef.current.currentStep : 0;
+      const chaosX = engineRef.current ? engineRef.current.channels[id].chaos.x : 0.5;
+      const chaosY = engineRef.current ? engineRef.current.channels[id].chaos.y : 0.5;
+
+      if (step === lastDrawnStep && chaosX === lastChaosX && chaosY === lastChaosY) return;
+      lastDrawnStep = step;
+      lastChaosX = chaosX;
+      lastChaosY = chaosY;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = 'rgba(0,0,0,0.1)';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       const cx = canvas.width / 2;
@@ -756,8 +778,6 @@ const SamsaraVisual = ({ activePattern, chaosX, chaosY, step, steps, direction }
       if (direction === -1) {
         currentStepIndex = (steps - 1) - currentStepIndex;
       } else if (direction === 2) {
-        // We can't easily visualize random step exactly as played without passing it down,
-        // so we just highlight a pseudo-random one based on step if direction is random
         currentStepIndex = (step * 7) % steps; 
       }
 
@@ -778,19 +798,58 @@ const SamsaraVisual = ({ activePattern, chaosX, chaosY, step, steps, direction }
           ctx.stroke();
         }
       });
-      frame = requestAnimationFrame(render);
     };
     render();
     return () => cancelAnimationFrame(frame);
-  }, [activePattern, chaosX, chaosY, step, steps, direction]);
+  }, [activePattern, id, steps, direction, engineRef]);
   return <canvas ref={canvasRef} width={300} height={300} className="absolute inset-0 w-full h-full opacity-30 pointer-events-none" />;
-};
+});
+
+const ChannelStepIndicator = React.memo(({ engineRef, id, steps, direction }: any) => {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (engineRef.current) setStep(engineRef.current.currentStep);
+    }, 50);
+    return () => clearInterval(interval);
+  }, [engineRef]);
+
+  return (
+    <div className="h-1 bg-white/5 flex gap-[1px]">
+      {Array.from({length: steps}).map((_, i) => {
+        let currentStepIndex = step % steps;
+        if (direction === -1) currentStepIndex = (steps - 1) - currentStepIndex;
+        const isActive = direction === 2 ? false : currentStepIndex === i;
+        return (
+          <div key={i} className={`flex-grow h-full transition-colors duration-100 ${isActive ? 'bg-white' : 'bg-transparent'}`} />
+        )
+      })}
+    </div>
+  );
+});
+
+const MasterStepIndicator = React.memo(({ engineRef }: any) => {
+  const [step, setStep] = useState(0);
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (engineRef.current) setStep(engineRef.current.currentStep);
+    }, 50);
+    return () => clearInterval(interval);
+  }, [engineRef]);
+
+  return (
+    <div className="flex gap-1">
+      {Array(8).fill(0).map((_, i) => (
+        <div key={i} className={`w-3 h-1 ${Math.floor(step / 2) % 8 === i ? 'bg-white' : 'bg-white/10'}`} />
+      ))}
+    </div>
+  );
+});
 
 export default function App() {
   const [started, setStarted] = useState(false);
   const [data, setData] = useState({ ritmo: "", bajo: "", melodia: "", fx: "", synth_kick: "", synth_bass: "" });
   const [hasBuffer, setHasBuffer] = useState({ ritmo: false, bajo: false, melodia: false, fx: false, synth_kick: true, synth_bass: true });
-  const [step, setStep] = useState(0);
   const [bpm, setBpm] = useState(90);
   const [masterVolume, setMasterVolume] = useState(1.5);
   const [kickSidechain, setKickSidechain] = useState(0.5);
@@ -845,7 +904,6 @@ export default function App() {
     Object.keys(directions).forEach(id => engine.current.setChannelDirection(id, directions[id]));
     engine.current.start();
     setStarted(true);
-    setInterval(() => setStep(engine.current.currentStep), 50);
   };
 
   const handleBpmChange = (newBpm) => {
@@ -931,11 +989,10 @@ export default function App() {
             {/* Visuales de fondo */}
             <SamsaraVisual 
               activePattern={engine.current?.channels[ch.id].activePattern || []} 
-              chaosX={engine.current?.channels[ch.id].chaos.x || 0.5}
-              chaosY={engine.current?.channels[ch.id].chaos.y || 0.5}
-              step={step}
+              id={ch.id}
               steps={stepsConfig[ch.id]}
               direction={directions[ch.id]}
+              engineRef={engine}
             />
 
             {/* BARRA DE CARGA SUPERIOR (SIEMPRE DISPONIBLE) */}
@@ -1051,20 +1108,11 @@ export default function App() {
               <GematriaDisplay text={data[ch.id as keyof typeof data]} />
 
               {/* Pad Táctil Flotante */}
-              <TactilePad id={ch.id} onUpdate={(id: string, x: number, y: number) => engine.current?.setChaos(id, x, y)} />
+              <TactilePad id={ch.id} engineRef={engine} />
             </div>
 
             {/* SECO METRO DE PASOS (SAMSARA) */}
-            <div className="h-1 bg-white/5 flex gap-[1px]">
-              {Array.from({length: stepsConfig[ch.id]}).map((_, i) => {
-                let currentStepIndex = step % stepsConfig[ch.id];
-                if (directions[ch.id] === -1) currentStepIndex = (stepsConfig[ch.id] - 1) - currentStepIndex;
-                const isActive = directions[ch.id] === 2 ? false : currentStepIndex === i;
-                return (
-                  <div key={i} className={`flex-grow h-full transition-colors duration-100 ${isActive ? 'bg-white' : 'bg-transparent'}`} />
-                )
-              })}
-            </div>
+            <ChannelStepIndicator engineRef={engine} id={ch.id} steps={stepsConfig[ch.id]} direction={directions[ch.id]} />
           </div>
         ))}
       </div>
@@ -1130,9 +1178,7 @@ export default function App() {
           <div className="flex flex-col">
             <span className="text-[10px] font-bold tracking-tighter opacity-50">SAMSARA MASTER CLOCK</span>
             <div className="flex gap-2 mt-1">
-              {Array.from({length: 8}).map((_, i) => (
-                <div key={i} className={`w-3 h-1 ${Math.floor(step / 2) % 8 === i ? 'bg-white' : 'bg-white/10'}`} />
-              ))}
+              <MasterStepIndicator engineRef={engine} />
             </div>
           </div>
           
